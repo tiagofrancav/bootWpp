@@ -2,13 +2,15 @@ import OpenAI from 'openai';
 import config from './config.js';
 import logger from './logger.js';
 
-let client = null;
+export const isChatGPTConfigured = Boolean(
+  config.openaiApiKey && config.openaiApiKey !== 'changeme'
+);
 
-if (config.openaiApiKey) {
-  client = new OpenAI({
-    apiKey: config.openaiApiKey
-  });
-} else {
+const client = isChatGPTConfigured
+  ? new OpenAI({ apiKey: config.openaiApiKey, timeout: 20_000, maxRetries: 1 })
+  : null;
+
+if (!client) {
   logger.warn('OPENAI_API_KEY nao encontrado. As respostas dinamicas do ChatGPT ficarao desativadas.');
 }
 
@@ -22,7 +24,8 @@ export async function askChatGPT(prompt, options = {}) {
   const {
     temperature = 0.6,
     model = config.openaiModel,
-    systemPrompt = config.systemPrompt
+    systemPrompt = config.systemPrompt,
+    history = []
   } = options;
 
   const completion = await client.chat.completions.create({
@@ -30,17 +33,18 @@ export async function askChatGPT(prompt, options = {}) {
     temperature,
     messages: [
       { role: 'system', content: systemPrompt },
+      ...history,
       { role: 'user', content: prompt }
     ]
   });
 
-  const choice = completion.choices?.[0]?.message?.content;
+  const choice = completion.choices?.[0]?.message?.content?.trim();
 
   if (!choice) {
     throw new Error('Nao recebi resposta do modelo.');
   }
 
-  return choice.trim();
+  return choice;
 }
 
 export default askChatGPT;

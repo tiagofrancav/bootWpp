@@ -6,17 +6,16 @@ import makeWASocket, {
 import qrcode from 'qrcode-terminal';
 import config from './config.js';
 import logger from './logger.js';
-import askChatGPT from './chatgpt.js';
-import keywordHandlers, { matchKeyword } from './keywords.js';
+import askChatGPT, { isChatGPTConfigured } from './chatgpt.js';
+import { matchKeyword } from './keywords.js';
 
 const cleanExitHandlers = new Set();
-const FIVE_MINUTES_MS = 5 * 60 * 1_000;
-const lastInteractions = new Map();
-
-const greetingHandler = keywordHandlers.find(handler => handler.id === 'greeting');
-
-const greetingText =
-  greetingHandler && typeof greetingHandler.response === 'string' ? greetingHandler.response : null;
+const HISTORY_TTL_MS = 15 * 60 * 1_000;
+const MAX_HISTORY_CHATS = 250;
+const MAX_HISTORY_MESSAGES = 6;
+const MAX_HISTORY_MESSAGE_LENGTH = 2_000;
+const conversations = new Map();
+const pendingMessages = new Map();
 
 function registerCleanExit(callback) {
   cleanExitHandlers.add(callback);
@@ -76,7 +75,7 @@ const buildContext = (text, keywordMatch, message) => {
 
   let payload = text;
   if (keywordMatch.match === 'startsWith' && keywordIndex === 0) {
-    payload = text.slice(matchedTextLength).trim();
+    payload = text.slice(matchedTextLength).replace(/^\s*[:,]\s*/, '').trim();
   }
 
   return {
@@ -91,6 +90,113 @@ const buildContext = (text, keywordMatch, message) => {
     message
   };
 };
+
+async function updatePresence(sock, remoteJid, presence) {
+  try {
+    await sock.sendPresenceUpdate(presence, remoteJid);
+  } catch (error) {
+    logger.debug({ err: error }, 'Falha ao atualizar a indicação de digitação.');
+  }
+}
+
+async function replyWithGPT(sock, remoteJid, text, prompt) {
+  const conversation = conversations.get(remoteJid);
+  const history = conversation && Date.now() - conversation.updatedAt < HISTORY_TTL_MS
+    ? conversation.messages
+    : [];
+
+  await updatePresence(sock, remoteJid, 'composing');
+  try {
+    const reply = await askChatGPT(prompt, { history });
+    await sock.sendMessage(remoteJid, { text: reply });
+
+    const messages = [
+      ...history,
+      { role: 'user', content: text.slice(0, MAX_HISTORY_MESSAGE_LENGTH) },
+      { role: 'assistant', content: reply.slice(0, MAX_HISTORY_MESSAGE_LENGTH) }
+    ].slice(-MAX_HISTORY_MESSAGES);
+
+    conversations.delete(remoteJid);
+    conversations.set(remoteJid, { messages, updatedAt: Date.now() });
+    if (conversations.size > MAX_HISTORY_CHATS) {
+      conversations.delete(conversations.keys().next().value);
+    }
+  } finally {
+    await updatePresence(sock, remoteJid, 'paused');
+  }
+}
+
+async function handleMessage(sock, remoteJid, text, message) {
+  const keywordMatch = matchKeyword(text);
+  const useGPT =
+    !keywordMatch ||
+    keywordMatch.responseType === 'gpt' ||
+    (keywordMatch.id === 'greeting' && isChatGPTConfigured);
+
+  try {
+    if (useGPT) {
+      if (!isChatGPTConfigured) {
+        await sock.sendMessage(remoteJid, {
+          text: 'A conversa por IA está indisponível no momento. Envie *menu* para ver os comandos.'
+        });
+        return;
+      }
+
+      const context = keywordMatch && buildContext(text, keywordMatch, message);
+      const prompt = typeof keywordMatch?.prompt === 'function'
+        ? await keywordMatch.prompt(text, context)
+        : keywordMatch?.prompt ?? text;
+
+      if (prompt) {
+        await replyWithGPT(sock, remoteJid, text, prompt);
+      }
+      return;
+    }
+
+    const context = buildContext(text, keywordMatch, message);
+    let reply = typeof keywordMatch.response === 'function'
+      ? await keywordMatch.response(context)
+      : keywordMatch.response;
+
+    if (keywordMatch.responseType === 'random' && Array.isArray(reply)) {
+      const options = reply.filter(Boolean);
+      reply = options[Math.floor(Math.random() * options.length)];
+    }
+
+    if (typeof reply === 'string' && reply) {
+      await sock.sendMessage(remoteJid, { text: reply });
+    }
+  } catch (error) {
+    logger.error({ err: error }, 'Falha ao processar mensagem.');
+    try {
+      await sock.sendMessage(remoteJid, {
+        text: 'Tive um problema ao responder. Pode tentar de novo daqui a pouco?'
+      });
+    } catch (sendError) {
+      logger.error({ err: sendError }, 'Falha ao enviar mensagem de erro.');
+    }
+  }
+}
+
+function queueMessage(sock, message) {
+  const remoteJid = message?.key?.remoteJid;
+  if (message?.key?.fromMe || !/@(?:s\.whatsapp\.net|lid)$/.test(remoteJid ?? '')) {
+    return;
+  }
+
+  const text = extractMessageText(message)?.trim();
+  if (!text) return;
+
+  const pending = pendingMessages.get(remoteJid) ?? Promise.resolve();
+  const next = pending.then(() => handleMessage(sock, remoteJid, text, message)).finally(() => {
+    if (pendingMessages.get(remoteJid) === next) {
+      pendingMessages.delete(remoteJid);
+    }
+  });
+
+  pendingMessages.set(remoteJid, next);
+  return next;
+}
 
 async function startBot() {
   const { state, saveCreds } = await useMultiFileAuthState(config.sessionFolder);
@@ -140,118 +246,7 @@ async function startBot() {
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
 
-    const [message] = messages;
-    const remoteJid = message.key.remoteJid;
-    const fromMe = message.key.fromMe;
-
-    if (fromMe || !remoteJid) return;
-
-    if (remoteJid.endsWith('@g.us')) {
-      logger.debug({ remoteJid }, 'Mensagem ignorada por ser de grupo.');
-      return;
-    }
-
-    const text = extractMessageText(message);
-    if (!text) return;
-
-    const now = Date.now();
-    const interaction =
-      lastInteractions.get(remoteJid) ?? { lastMessageAt: 0, lastGreetingAt: 0 };
-    const inactiveForInterval =
-      !interaction.lastMessageAt || now - interaction.lastMessageAt >= FIVE_MINUTES_MS;
-
-    let autoGreetingSent = false;
-
-    if (inactiveForInterval) {
-      interaction.lastGreetingAt = now;
-
-      if (greetingText) {
-        await sock.sendMessage(remoteJid, { text: greetingText });
-      }
-
-      autoGreetingSent = true;
-      logger.info({ remoteJid }, 'Saudacao automatica reenviada apos inatividade.');
-    }
-
-    interaction.lastMessageAt = now;
-    lastInteractions.set(remoteJid, interaction);
-
-    logger.info({ remoteJid, text }, 'Mensagem recebida');
-
-    const keywordMatch = matchKeyword(text);
-
-    if (!keywordMatch) return;
-
-    if (autoGreetingSent && (keywordMatch.id === 'greeting' || keywordMatch.id === 'menu')) {
-      return;
-    }
-
-    const context = buildContext(text, keywordMatch, message);
-
-    try {
-      let reply;
-
-      if (keywordMatch.responseType === 'static') {
-        if (typeof keywordMatch.response === 'function') {
-          reply = await keywordMatch.response(context);
-        } else {
-          reply = keywordMatch.response;
-        }
-      } else if (keywordMatch.responseType === 'random') {
-        const pool =
-          typeof keywordMatch.response === 'function'
-            ? await keywordMatch.response(context)
-            : keywordMatch.response;
-
-        if (Array.isArray(pool)) {
-          const available = pool.filter(Boolean);
-          if (available.length === 0) {
-            logger.warn({ context }, 'Handler random sem opcoes disponiveis.');
-            return;
-          }
-          const index = Math.floor(Math.random() * available.length);
-          reply = available[index];
-        } else if (typeof pool === 'string') {
-          reply = pool;
-        } else {
-          logger.warn({ context }, 'Handler random retornou formato invalido.');
-          return;
-        }
-      } else if (keywordMatch.responseType === 'gpt') {
-        const prompt =
-          typeof keywordMatch.prompt === 'function'
-            ? await keywordMatch.prompt(context.text, context)
-            : keywordMatch.prompt;
-
-        if (!prompt) {
-          logger.warn(
-            { context },
-            'Palavra-chave configurada com GPT, mas nenhum prompt foi definido.'
-          );
-          return;
-        }
-
-        const typing = sock.sendPresenceUpdate('composing', remoteJid);
-
-        try {
-          reply = await askChatGPT(prompt);
-        } finally {
-          await typing;
-          await sock.sendPresenceUpdate('paused', remoteJid);
-        }
-      }
-
-      if (!reply) return;
-
-      await sock.sendMessage(remoteJid, { text: reply });
-      logger.info({ remoteJid }, 'Resposta enviada');
-    } catch (error) {
-      logger.error({ err: error }, 'Falha ao processar mensagem.');
-
-      await sock.sendMessage(remoteJid, {
-        text: 'Ops! Tive um problema ao gerar sua resposta. Tente novamente mais tarde.'
-      });
-    }
+    await Promise.all(messages.map(message => queueMessage(sock, message)));
   });
 }
 

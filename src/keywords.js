@@ -79,6 +79,15 @@ function formatNotesSummary(notes) {
 
 const keywordHandlers = [
   {
+    id: 'gpt-command',
+    keywords: ['gpt'],
+    match: 'startsWith',
+    responseType: 'gpt',
+    prompt: (message, context) => {
+      return context.payload || message;
+    }
+  },
+  {
     id: 'talk-to-tiago',
     keywords: [
       'falar com tiago',
@@ -158,7 +167,7 @@ const keywordHandlers = [
       'oi td bem',
       'oi td bom'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'static',
     response:
       [
@@ -185,7 +194,7 @@ const keywordHandlers = [
       'obrigadao mesmo',
       'tmj'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'static',
     response:
       'Imagina! Qualquer coisa me chama aqui que eu guardo pro Tiago. Estamos juntos.'
@@ -210,7 +219,7 @@ const keywordHandlers = [
       'mostrar menu',
       'ver menu'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'static',
     response: [
       '*IAgo na escuta!*',
@@ -222,7 +231,7 @@ const keywordHandlers = [
       '- `link {texto}` salva links, arquivos ou referencias;',
       '- `lista` mostra tudo que eu ja guardei;',
       '- `limpar lista` zera o que voce viu;',
-      '- `gpt {pergunta}` liga o modo IA pra duvidas.',
+      'Você pode conversar comigo normalmente ou usar `gpt {pergunta}`.',
       '',
       'Pra falar direto com o Tiago e so mandar `falar com tiago`.'
     ].join('\n')
@@ -245,7 +254,7 @@ const keywordHandlers = [
       'ele demora',
       'ele responde quando'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'static',
     response: () =>
       [
@@ -318,7 +327,7 @@ const keywordHandlers = [
       'preciso que ele faca',
       'pode pedir pra ele'
     ],
-    match: 'includes',
+    match: 'startsWith',
     responseType: 'static',
     response: context =>
       storeNote('favor', context, {
@@ -344,7 +353,7 @@ const keywordHandlers = [
       'print',
       'referencia'
     ],
-    match: 'includes',
+    match: 'startsWith',
     responseType: 'static',
     response: context =>
       storeNote('link', context, {
@@ -392,7 +401,7 @@ const keywordHandlers = [
       'piadinha',
       'piada nova'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'random',
     response: [
       'Por que o celular foi ao psiquiatra? Porque tinha muitas notificacoes na cabeca.',
@@ -416,7 +425,7 @@ const keywordHandlers = [
       'manda motivacao',
       'motivacao do dia'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'random',
     response: [
       'Respira fundo e manda ver. O Tiago confia em voce e eu tambem.',
@@ -424,48 +433,6 @@ const keywordHandlers = [
       'Um passo de cada vez: eu guardo, o Tiago resolve, e voce relaxa.',
       'Se o dia estiver puxado, manda as ideias pra ca que a gente organiza.'
     ]
-  },
-  {
-    id: 'gpt-command',
-    keywords: ['gpt'],
-    match: 'startsWith',
-    responseType: 'gpt',
-    prompt: (message, context) => {
-      const question = context?.payload?.trim() || message.trim();
-      return `Voce e IAgo, assistente pessoal do Tiago. O usuario pediu: "${question}". Responda de forma objetiva, amigavel e, se fizer sentido, sugira avisar o Tiago.`;
-    }
-  },
-  {
-    id: 'gpt-help',
-    keywords: [
-      'duvida',
-      'pergunta',
-      'explica',
-      'como faz',
-      'tutorial',
-      'preciso de ajuda',
-      'ajuda com',
-      'me ajuda',
-      'me ajuda com',
-      'dificuldade',
-      'orientacao',
-      'pode explicar',
-      'explicacao',
-      'como resolver',
-      'passo a passo',
-      'como configuro',
-      'como ajustar',
-      'como corrigir',
-      'o que significa',
-      'como funciona',
-      'porque acontece'
-    ],
-    match: 'includes',
-    responseType: 'gpt',
-    prompt: (message, context) => {
-      const question = context?.payload?.trim() || message.trim();
-      return `Voce e IAgo, assistente pessoal do Tiago. Ajude com a seguinte duvida: "${question}". Traga orientacoes claras, passo a passo quando fizer sentido, e ofereca avisar o Tiago caso seja algo que ele deva ver pessoalmente.`;
-    }
   },
   {
     id: 'list-notes',
@@ -480,7 +447,7 @@ const keywordHandlers = [
       'quero ver a lista',
       'mostra a lista'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'static',
     response: async context => {
       const notes = await listNotes(context.remoteJid);
@@ -500,7 +467,7 @@ const keywordHandlers = [
       'limpa tudo',
       'limpar tudo'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'static',
     response: async context => {
       const result = await clearNotes(context.remoteJid);
@@ -522,10 +489,10 @@ const keywordHandlers = [
       'tendencias',
       'tendencia'
     ],
-    match: 'includes',
+    match: 'exact',
     responseType: 'gpt',
     prompt: () =>
-      'Voce e IAgo, assistente pessoal do Tiago. Traga uma novidade legal sobre tecnologia ou curiosidade nerd em ate 3 frases, em portugues, com tom leve.'
+      'Compartilhe uma curiosidade de tecnologia em até três frases. Evite apresentar informações como notícias recentes.'
   }
 ];
 
@@ -543,9 +510,9 @@ const isWordChar = char => /[a-z0-9]/.test(char);
 const findKeywordIndex = (message, keyword, matchMode = 'includes') => {
   switch (matchMode) {
     case 'exact':
-      return message === keyword ? 0 : -1;
+      return message.replace(/[.!?]+$/, '').trimEnd() === keyword ? 0 : -1;
     case 'startsWith':
-      return message.startsWith(keyword) ? 0 : -1;
+      return message.startsWith(keyword) && !isWordChar(message[keyword.length] ?? '') ? 0 : -1;
     case 'includes':
     default: {
       let fromIndex = 0;
@@ -589,10 +556,7 @@ export function matchKeyword(message) {
           ...handler,
           keyword: normalizedKeyword,
           index: keywordIndex,
-          matchedText:
-            keywordIndex > -1
-              ? message.slice(keywordIndex, keywordIndex + normalizedKeyword.length)
-              : keyword
+          matchedText: message.slice(keywordIndex, keywordIndex + normalizedKeyword.length)
         };
       }
     }
