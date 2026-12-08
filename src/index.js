@@ -6,15 +6,12 @@ import makeWASocket, {
 import qrcode from 'qrcode-terminal';
 import config from './config.js';
 import logger from './logger.js';
-import askChatGPT, { isChatGPTConfigured } from './chatgpt.js';
 import { matchKeyword } from './keywords.js';
 
 const cleanExitHandlers = new Set();
-const HISTORY_TTL_MS = 15 * 60 * 1_000;
-const MAX_HISTORY_CHATS = 250;
-const MAX_HISTORY_MESSAGES = 6;
-const MAX_HISTORY_MESSAGE_LENGTH = 2_000;
-const conversations = new Map();
+const GUIDANCE_INTERVAL_MS = 5 * 60 * 1_000;
+const MAX_GUIDANCE_CHATS = 1_000;
+const lastGuidanceAt = new Map();
 const pendingMessages = new Map();
 
 function registerCleanExit(callback) {
@@ -55,105 +52,37 @@ function extractMessageText(message) {
   return textMessage ?? null;
 }
 
-const normalizeForMatch = value =>
-  value
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-
-const buildContext = (text, keywordMatch, message) => {
-  const remoteJid = message.key.remoteJid;
-  const isGroup = remoteJid?.endsWith('@g.us');
-
-  const normalizedText = normalizeForMatch(text);
-  const keywordIndex = keywordMatch.index ?? normalizedText.indexOf(keywordMatch.keyword);
-
-  const matchedTextLength = keywordMatch.matchedText
-    ? keywordMatch.matchedText.length
-    : keywordMatch.keyword.length;
-
-  let payload = text;
-  if (keywordMatch.match === 'startsWith' && keywordIndex === 0) {
-    payload = text.slice(matchedTextLength).replace(/^\s*[:,]\s*/, '').trim();
+async function sendGuidance(sock, remoteJid, text) {
+  const lastSentAt = lastGuidanceAt.get(remoteJid);
+  if (lastSentAt !== undefined && Date.now() - lastSentAt < GUIDANCE_INTERVAL_MS) {
+    return;
   }
 
-  return {
-    text,
-    remoteJid,
-    isGroup,
-    keyword: keywordMatch.keyword,
-    keywordIndex,
-    normalizedText,
-    matchedText: keywordMatch.matchedText,
-    payload,
-    message
-  };
-};
-
-async function updatePresence(sock, remoteJid, presence) {
-  try {
-    await sock.sendPresenceUpdate(presence, remoteJid);
-  } catch (error) {
-    logger.debug({ err: error }, 'Falha ao atualizar a indicação de digitação.');
+  await sock.sendMessage(remoteJid, { text });
+  lastGuidanceAt.delete(remoteJid);
+  lastGuidanceAt.set(remoteJid, Date.now());
+  if (lastGuidanceAt.size > MAX_GUIDANCE_CHATS) {
+    lastGuidanceAt.delete(lastGuidanceAt.keys().next().value);
   }
 }
 
-async function replyWithGPT(sock, remoteJid, text, prompt) {
-  const conversation = conversations.get(remoteJid);
-  const history = conversation && Date.now() - conversation.updatedAt < HISTORY_TTL_MS
-    ? conversation.messages
-    : [];
-
-  await updatePresence(sock, remoteJid, 'composing');
-  try {
-    const reply = await askChatGPT(prompt, { history });
-    await sock.sendMessage(remoteJid, { text: reply });
-
-    const messages = [
-      ...history,
-      { role: 'user', content: text.slice(0, MAX_HISTORY_MESSAGE_LENGTH) },
-      { role: 'assistant', content: reply.slice(0, MAX_HISTORY_MESSAGE_LENGTH) }
-    ].slice(-MAX_HISTORY_MESSAGES);
-
-    conversations.delete(remoteJid);
-    conversations.set(remoteJid, { messages, updatedAt: Date.now() });
-    if (conversations.size > MAX_HISTORY_CHATS) {
-      conversations.delete(conversations.keys().next().value);
-    }
-  } finally {
-    await updatePresence(sock, remoteJid, 'paused');
-  }
-}
-
-async function handleMessage(sock, remoteJid, text, message) {
+async function handleMessage(sock, remoteJid, text) {
   const keywordMatch = matchKeyword(text);
-  const useGPT =
-    !keywordMatch ||
-    keywordMatch.responseType === 'gpt' ||
-    (keywordMatch.id === 'greeting' && isChatGPTConfigured);
-
-  try {
-    if (useGPT) {
-      if (!isChatGPTConfigured) {
-        await sock.sendMessage(remoteJid, {
-          text: 'A conversa por IA está indisponível no momento. Envie *menu* para ver os comandos.'
-        });
-        return;
-      }
-
-      const context = keywordMatch && buildContext(text, keywordMatch, message);
-      const prompt = typeof keywordMatch?.prompt === 'function'
-        ? await keywordMatch.prompt(text, context)
-        : keywordMatch?.prompt ?? text;
-
-      if (prompt) {
-        await replyWithGPT(sock, remoteJid, text, prompt);
-      }
-      return;
+  if (!keywordMatch) {
+    try {
+      await sendGuidance(
+        sock,
+        remoteJid,
+        'Oi! Aqui é o IAgo. Para deixar algo para o Tiago, mande *recado* seguido da mensagem. Digite *menu* para ver as opções.'
+      );
+    } catch (error) {
+      logger.error({ err: error }, 'Falha ao enviar as orientações.');
     }
+    return;
+  }
 
-    const context = buildContext(text, keywordMatch, message);
+  const context = { remoteJid, text, matchedText: keywordMatch.matchedText };
+  try {
     let reply = typeof keywordMatch.response === 'function'
       ? await keywordMatch.response(context)
       : keywordMatch.response;
@@ -169,9 +98,7 @@ async function handleMessage(sock, remoteJid, text, message) {
   } catch (error) {
     logger.error({ err: error }, 'Falha ao processar mensagem.');
     try {
-      await sock.sendMessage(remoteJid, {
-        text: 'Tive um problema ao responder. Pode tentar de novo daqui a pouco?'
-      });
+      await sendGuidance(sock, remoteJid, 'Não consegui executar esse comando agora.');
     } catch (sendError) {
       logger.error({ err: sendError }, 'Falha ao enviar mensagem de erro.');
     }
@@ -188,7 +115,7 @@ function queueMessage(sock, message) {
   if (!text) return;
 
   const pending = pendingMessages.get(remoteJid) ?? Promise.resolve();
-  const next = pending.then(() => handleMessage(sock, remoteJid, text, message)).finally(() => {
+  const next = pending.then(() => handleMessage(sock, remoteJid, text)).finally(() => {
     if (pendingMessages.get(remoteJid) === next) {
       pendingMessages.delete(remoteJid);
     }
@@ -209,7 +136,6 @@ async function startBot() {
   const { version } = await fetchLatestBaileysVersion();
 
   const sock = makeWASocket({
-    printQRInTerminal: true,
     version,
     auth: state,
     logger

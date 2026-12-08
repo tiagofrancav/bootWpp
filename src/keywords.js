@@ -79,15 +79,6 @@ function formatNotesSummary(notes) {
 
 const keywordHandlers = [
   {
-    id: 'gpt-command',
-    keywords: ['gpt'],
-    match: 'startsWith',
-    responseType: 'gpt',
-    prompt: (message, context) => {
-      return context.payload || message;
-    }
-  },
-  {
     id: 'talk-to-tiago',
     keywords: [
       'falar com tiago',
@@ -116,7 +107,7 @@ const keywordHandlers = [
     match: 'includes',
     responseType: 'static',
     response:
-      'Pode deixar! Vou avisar o Tiago e ele volta assim que estiver livre. Se quiser, ja me manda o recado que eu guardo pra ele.'
+      'Aqui é o IAgo. Para guardar algo para o Tiago, mande *recado* seguido da mensagem.'
   },
   {
     id: 'greeting',
@@ -230,10 +221,9 @@ const keywordHandlers = [
       '- `favor {texto}` registra um pedido rapido;',
       '- `link {texto}` salva links, arquivos ou referencias;',
       '- `lista` mostra tudo que eu ja guardei;',
-      '- `limpar lista` zera o que voce viu;',
-      'Você pode conversar comigo normalmente ou usar `gpt {pergunta}`.',
+      '- `limpar lista` apaga os itens guardados neste chat.',
       '',
-      'Pra falar direto com o Tiago e so mandar `falar com tiago`.'
+      'Quer falar com o Tiago? Mande `falar com tiago` para ver como deixar um recado.'
     ].join('\n')
   },
   {
@@ -256,13 +246,7 @@ const keywordHandlers = [
     ],
     match: 'exact',
     responseType: 'static',
-    response: () =>
-      [
-        'Status IAgo',
-        'O Tiago nao esta no celular agora, mas eu guardo tudo por aqui.',
-        `Ultima vez que repassei algo pra ele: ${new Date().toLocaleString('pt-BR')}`,
-        'Se quiser revisar o que ficou pendente, mande "lista".'
-      ].join('\n')
+    response: 'O IAgo está ativo. Mande *recado* para deixar uma mensagem ou *menu* para ver as opções.'
   },
   {
     id: 'recado',
@@ -475,24 +459,6 @@ const keywordHandlers = [
         ? 'Lista apagada. Pode mandar coisas novas a vontade!'
         : 'Nao havia nada guardado por aqui.';
     }
-  },
-  {
-    id: 'news',
-    keywords: [
-      'news',
-      'novidades',
-      'novidade',
-      'atualizacoes',
-      'atualizacao',
-      'noticia',
-      'noticias',
-      'tendencias',
-      'tendencia'
-    ],
-    match: 'exact',
-    responseType: 'gpt',
-    prompt: () =>
-      'Compartilhe uma curiosidade de tecnologia em até três frases. Evite apresentar informações como notícias recentes.'
   }
 ];
 
