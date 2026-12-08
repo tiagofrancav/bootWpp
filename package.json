@@ -1,7 +1,7 @@
 {
   "name": "wpp-bot",
   "version": "1.0.0",
-  "description": "Bot WhatsApp com Baileys e integracao com ChatGPT para respostas automaticas por palavra-chave.",
+  "description": "Bot de WhatsApp com Baileys e respostas programadas por palavra-chave.",
   "main": "src/index.js",
   "type": "module",
   "scripts": {
@@ -11,15 +11,13 @@
   "keywords": [
     "whatsapp",
     "bot",
-    "baileys",
-    "chatgpt"
+    "baileys"
   ],
   "author": "",
   "license": "MIT",
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.7",
     "dotenv": "^16.4.5",
-    "openai": "^4.58.1",
     "pino": "^10.1.0",
     "qrcode-terminal": "^0.12.0"
   },
