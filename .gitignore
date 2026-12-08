@@ -1,1 +1,4 @@
 .env
+/session_data/
+/.whatsapp-session/
+/data/notes.json

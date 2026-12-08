@@ -4,7 +4,7 @@ Projeto base em Node.js que cria um bot para WhatsApp usando a biblioteca [Baile
 
 - autenticacao via QR code;
 - respostas prontas a palavras-chave (IAgo se apresenta como assistente);
-- integracao com ChatGPT para respostas dinamicas;
+- conversa por texto com GPT em chats privados, com contexto recente por contato;
 - configuracao simples via arquivo `.env`.
 
 > **Aviso**: Este projeto nao instala dependencias automaticamente. Verifique se voce tem Node.js 18+ e npm instalados.
@@ -27,13 +27,15 @@ Projeto base em Node.js que cria um bot para WhatsApp usando a biblioteca [Baile
 - `src/logger.js`: logger com Pino.
 - `.env.example`: modelo de configuracao.
 
-Os dados de autenticacao do WhatsApp sao gravados por padrao em `./session_data`. E possivel alterar definindo `SESSION_FOLDER` no `.env`.
+Os dados de autenticação do WhatsApp ficam, por padrão, em `./.whatsapp-session`. Para gerar outro QR code, pare o bot, desconecte o dispositivo antigo no WhatsApp e indique uma pasta local vazia em `SESSION_FOLDER`. Inicie o bot e escaneie o QR em **Aparelhos conectados** → **Conectar um aparelho**.
 
 ## Comandos padrao do IAgo
 
+Converse normalmente com o IAgo. Com a chave da OpenAI configurada, envie, por exemplo, `Oi, me ajuda a escrever uma mensagem curta?` e depois `Pode deixar mais informal?`. O GPT recebe até três trocas anteriores do mesmo chat. O bot usa esse contexto por até 15 minutos de inatividade e o mantém apenas na memória do processo. Mensagens de grupo ficam fora desse atendimento.
+
 | Palavra/Comando      | Tipo      | Acao do assistente                                                                 |
 |----------------------|-----------|-------------------------------------------------------------------------------------|
-| `oi`, `bom dia` etc. | Static    | Saudacao apresentando o IAgo como assistente.                                      |
+| `oi`, `bom dia` etc. | GPT ou Static | Responde à saudação. Usa uma apresentação pronta se a chave da OpenAI estiver ausente. |
 | `menu` ou `ajuda`    | Static    | Lista os principais atalhos e orientacoes.                                        |
 | `status`             | Static    | Informa situacao do IAgo e horario da ultima atualizacao.                          |
 | `agendar`            | Static    | Coleta dia/horario e registra pedido de reuniao.                                   |
@@ -42,8 +44,8 @@ Os dados de autenticacao do WhatsApp sao gravados por padrao em `./session_data`
 | `motivacao`          | Random    | Entrega mensagens motivacionais variadas.                                         |
 | `falar com tiago`    | Static    | Registra pedido para atendimento humano direto com o Tiago.                        |
 | `gpt {pergunta}`     | GPT       | Faz o IAgo responder via ChatGPT mantendo o tom do assistente.                     |
-| Mensagens com `duvida`, `pergunta`, `me ajuda` | GPT | IAgo aciona a IA para responder orientando e oferecendo escalonar para o Tiago. |
-| `news`               | GPT       | Retorna novidade de tecnologia em portugues com tom profissional.                 |
+| Mensagens comuns     | GPT       | Responde ao texto e usa o contexto recente do chat.                                 |
+| `news`               | GPT       | Compartilha uma curiosidade de tecnologia em português.                             |
 
 ## Configurando palavras-chave
 
